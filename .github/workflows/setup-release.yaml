@@ -1,0 +1,77 @@
+name: setup release
+run-name: >
+  setup ${{ github.base_ref }} release ${{ github.event.pull_request.milestone.title || '(draft)' }}
+on:
+  pull_request:
+    branches:
+      - prd
+    types:
+      - reopened
+      - synchronize
+      - milestoned
+      - demilestoned
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  pull-requests: write
+  contents: read
+jobs:
+  setup-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: update title
+        run: |
+          echo "base=$BASE_REF head=$HEAD_REF"
+          if [[ "$HEAD_REF" == hotfix/* ]]; then
+            shopt -s extglob
+            ORIGINAL_TITLE="${CURRENT_TITLE##\[${BASE_REF} hotfix *\]*( )}"
+            NEW_TITLE="[${BASE_REF} hotfix ${MILESTONE}] ${ORIGINAL_TITLE}"
+          else
+            NEW_TITLE="${BASE_REF} release ${MILESTONE}"
+          fi
+          if [[ "$CURRENT_TITLE" != "$NEW_TITLE" ]]; then
+            jq -nc --arg title "$NEW_TITLE" '{title:$title}' | gh api -X PATCH "$SELF" --input -
+          else
+            echo "Title is already up to date ($NEW_TITLE). Skipping PATCH."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELF: ${{ github.event.pull_request._links.self.href }}
+          MILESTONE: ${{ github.event.pull_request.milestone.title || '(draft)' }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          CURRENT_TITLE: ${{ github.event.pull_request.title }}
+
+      - name: check milestone is set
+        run: |
+          if [[ -z "$MILESTONE" ]]; then
+            echo "::error::Milestone is required for pull requests to $BASE_REF. Please set a milestone."
+            exit 1
+          fi
+        env:
+          MILESTONE: ${{ github.event.pull_request.milestone.title }}
+          BASE_REF: ${{ github.base_ref }}
+
+      - name: check milestone title
+        run: |
+          if [[ ! "$MILESTONE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9]+)?$ ]]; then
+            echo "::error::Invalid milestone format: '$MILESTONE'. Expected SemVer format (e.g., v1.2.3 or v1.2.3-rc1)."
+            exit 1
+          fi
+        env:
+          MILESTONE: ${{ github.event.pull_request.milestone.title }}
+
+      - uses: actions/checkout@v4
+
+      - name: check tag not exist
+        run: |
+          set -x
+          git fetch --prune --prune-tags --tags --force --depth=1
+          git tag -- "$MILESTONE"
+          git log --graph --decorate --oneline --all
+        env:
+          MILESTONE: ${{ github.event.pull_request.milestone.title }}
